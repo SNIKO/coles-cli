@@ -1,6 +1,6 @@
 # Coles CLI
 
-An unofficial read-only CLI for searching Coles Australia products and comparing pack prices, unit prices, and offers. It uses the [Scavio Coles API](https://scavio.dev/coles-api).
+An unofficial read-only CLI for searching Coles Australia products and comparing pack prices, unit prices, and offers. It uses [Omkar's Coles Scraper](https://github.com/omkarcloud/coles-scraper).
 
 ## Install and use
 
@@ -12,7 +12,10 @@ coles --help
 coles --version
 ```
 
-Set `SCAVIO_API_KEY` in your environment using a key from the [Scavio dashboard](https://dashboard.scavio.dev). Search and details make one API request per cache miss. See Scavio's [pricing](https://scavio.dev/pricing) and [terms](https://scavio.dev/terms) for credit usage and account terms.
+You can connect in either of two ways.
+
+- **Self-hosted, no account.** Follow the [Coles Scraper setup](https://github.com/omkarcloud/coles-scraper) to start its Python service locally. The CLI defaults to port 8000 on loopback. Set `COLES_LOCAL_PORT` if your service listens on another port. Coles can block requests from the machine running the scraper.
+- **Hosted free tier.** Sign up for [Omkar Cloud](https://www.omkar.cloud/tools/coles-api/home) and set `OMKAR_API_KEY` to use its HTTPS endpoint. Omkar advertises 1,000 free calls per month without a credit card. Each CLI cache miss uses one API call. Keep the key in your environment.
 
 ```sh
 coles search "rolled oats" --limit 8
@@ -22,9 +25,9 @@ coles details 8150288 --offline --json
 coles status --json
 ```
 
-Each search fetches one relevance-ranked result page, starting at page 1. Scavio's documented page size is 48 and the CLI supports pages 1–200. `--specials` filters the fetched page before applying `--limit` (default 20). A page with no displayed specials can still have further pages. `pagination.total` and `hasMore` refer to the upstream query before local filtering.
+Each search fetches one relevance-ranked result page, starting at page 1. Omkar's documented page size is 48 and the CLI supports pages 1–104. `--specials` filters the fetched page before applying `--limit` (default 20). A page with no displayed specials can still have further pages. `pagination.total` and `hasMore` refer to the upstream query before local filtering.
 
-Prices are in AUD in Coles' default online context, reported by Scavio as store 7674. They can differ from local or checkout prices. The CLI rejects a response priced in another context. Use the pack price and the comparable unit price separately from any conditional multibuy offer.
+Prices are in AUD for Omkar's default online context at Coles Burwood East, Victoria (store 584). They can differ from local or checkout prices. The CLI rejects a response priced in another context. Use the pack price and the comparable unit price separately from any conditional multibuy offer.
 
 ## JSON
 
@@ -37,7 +40,7 @@ Search and details share the following metadata.
 | `source` | Provider, retailer and provider API version |
 | `fetchedAt` | ISO 8601 UTC time at which the CLI received and validated the upstream result |
 | `cache.status` | `miss` for a new fetch, `hit` for a fresh record, or `stale` for an expired offline record |
-| `priceContext` | `{ "type": "default-online", "country": "AU", "currency": "AUD", "storeId": "7674" }` |
+| `priceContext` | `{ "type": "default-online", "country": "AU", "currency": "AUD", "storeId": "584" }` |
 
 Search adds `query`, `specialsOnly`, `pagination` (`page`, `pageSize`, `total`, `hasMore`, `fetchedCount`), and `products`. Details adds `recordType` (`details` or `search-summary`) and `product`.
 
@@ -47,7 +50,7 @@ Each product has a string `id` and `name`, plus nullable `brand`, `url`, `packSi
 - `promotion` contains `type`, `specialType`, `label`, `terms`, `wasPrice`, `savings`, and `multibuy`. `terms` preserves conditions such as “Pick any 2 for $6” and `multibuy` keeps the provider's structured offer when supplied.
 - `nutrition` contains `servingSize`, `servingsPerPack`, `perServing`, `per100`, `per100Label`, and `dailyIntakeNote`. Nutrient rows contain `name`, `value`, and `dailyIntake`. `upstreamUpdatedAt` is a separate provider timestamp when supplied.
 
-`status` reports the provider and price context, the cache directory, per-kind TTLs in milliseconds and record counts, and `cooldown.active` / `cooldown.until`. It reads local state only.
+`status` reports the provider and price context, the cache directory, per-kind TTLs in milliseconds and record counts, and cooldown status for the configured local or hosted mode. It reads local state only.
 
 ## Cache and requests
 
@@ -71,7 +74,7 @@ node dist/cli.js --help
 
 CI runs the same checks on Windows and Linux. The fixture tests replace HTTP with deterministic responses. The pack check installs the resulting tarball in an isolated npm prefix and exercises the executable using Node alone.
 
-With a Scavio key and available credits, run `npm run test:live` before the first release. It uses an empty temporary cache for one search and two independent product lookups.
+With the self-hosted service running or the hosted free tier configured, run `npm run test:live` before the first release. It uses an empty temporary cache for one search and two independent product lookups.
 
 ## Release setup
 

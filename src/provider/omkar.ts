@@ -9,12 +9,11 @@ import {
 } from '../product/index.js'
 
 interface RequestOptions {
-  key: string
   onCooldown: (until: number) => Promise<void>
 }
 
 export const SOURCE = {
-  provider: 'scavio',
+  provider: 'omkar-coles',
   retailer: 'coles',
   apiVersion: 1,
 } as const
@@ -22,35 +21,48 @@ export const PRICE_CONTEXT = {
   type: 'default-online',
   country: 'AU',
   currency: 'AUD',
-  storeId: '7674',
+  storeId: '584',
 } as const
 
-const API = 'https://api.scavio.dev/api/v1/coles'
+export const MAX_SEARCH_PAGE = 104
+export const MAX_QUERY_LENGTH = 120
+
+const HOSTED_API = 'https://coles-scraper.omkar.cloud/coles'
 const TIMEOUT_MS = 120_000
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 const DEFAULT_COOLDOWN_MS = 60_000
+const AUD = new Intl.NumberFormat('en-AU', {
+  style: 'currency',
+  currency: 'AUD',
+})
 const SPECIAL_TYPES = new Set([
   'SPECIAL',
   'DOWN',
   'MULTIBUY',
+  'MULTI_BUY',
   'PERCENT_OFF',
   'HALF_PRICE',
 ])
+
+export function providerMode(): 'local' | 'hosted' {
+  return process.env.OMKAR_API_KEY?.trim() ? 'hosted' : 'local'
+}
 
 export async function fetchSearchPage(
   query: string,
   page: number,
   options: RequestOptions,
 ): Promise<SearchPage> {
-  const data = await request('search', { query, page }, options)
-  const pageSize = nonnegative(data.page_size)
-  const total = nonnegative(data.total)
+  const data = await request('search', { query, page: String(page) }, options)
+  const pageSize = nonnegative(data.per_page)
+  const total = nonnegative(data.count)
+  const pages = nonnegative(data.total_pages)
   if (
-    data.page !== page ||
+    data.current_page !== page ||
     !pageSize ||
     total === null ||
-    !Array.isArray(data.items) ||
-    typeof data.has_more !== 'boolean'
+    pages === null ||
+    !Array.isArray(data.products)
   ) {
     throw invalidResponse('search page')
   }
@@ -58,8 +70,8 @@ export async function fetchSearchPage(
     page,
     pageSize,
     total,
-    hasMore: data.has_more,
-    products: data.items.map(normalizeProduct),
+    hasMore: page < pages,
+    products: data.products.map(normalizeProduct),
   }
 }
 
@@ -67,7 +79,7 @@ export async function fetchProduct(
   id: string,
   options: RequestOptions,
 ): Promise<Product> {
-  const data = await request('product', { product_id: id }, options)
+  const data = await request('details', { product: id }, options)
   const product = normalizeProduct(data)
   if (product.id !== id) {
     throw invalidResponse('product ID')
@@ -76,45 +88,58 @@ export async function fetchProduct(
 }
 
 async function request(
-  endpoint: 'search' | 'product',
-  body: object,
+  endpoint: 'search' | 'details',
+  query: Record<string, string>,
   options: RequestOptions,
 ): Promise<Record<string, unknown>> {
   const signal = AbortSignal.timeout(TIMEOUT_MS)
+  const key = process.env.OMKAR_API_KEY?.trim()
+  const base = key ? HOSTED_API : localApi()
+  const url = new URL(`${base}/products/${endpoint}`)
+  url.search = new URLSearchParams({
+    ...query,
+    store: PRICE_CONTEXT.storeId,
+  }).toString()
+  const headers = new Headers({ accept: 'application/json' })
+  if (key) headers.set('API-Key', key)
   try {
-    const response = await fetch(`${API}/${endpoint}`, {
-      method: 'POST',
+    const response = await fetch(url, {
+      method: 'GET',
       redirect: 'manual',
-      headers: {
-        authorization: `Bearer ${options.key}`,
-        'content-type': 'application/json',
-        accept: 'application/json',
-      },
-      body: JSON.stringify(body),
+      headers,
       signal,
     })
     await checkStatus({ response, endpoint, options })
-    const bodyObject = record(await readJson(response))
-    const data = record(bodyObject?.data)
-    const storeId = productId(data?.store_used)
-    if (
-      data?.store !== 'coles' ||
-      data.currency !== 'AUD' ||
-      data.store_matches !== true ||
-      storeId !== PRICE_CONTEXT.storeId
-    ) {
+    const data = record(await readJson(response))
+    if (!data || productId(data.store_id) !== PRICE_CONTEXT.storeId) {
       throw invalidResponse('default online price context')
     }
     return data
   } catch (error) {
     if (error instanceof ColesError) throw error
     if (signal.aborted)
-      throw new ColesError('TIMEOUT', 'The Scavio request timed out.')
+      throw new ColesError('TIMEOUT', 'The Omkar Coles request timed out.')
+    if (!key)
+      throw new ColesError(
+        'NETWORK_ERROR',
+        'Could not reach the local Omkar Coles Scraper. Start it and check COLES_LOCAL_PORT.',
+      )
     throw new ColesError(
       'NETWORK_ERROR',
-      'Could not complete the Scavio request. Check your connection and try again.',
+      'Could not reach Omkar Cloud. Check your connection and try again.',
     )
   }
+}
+
+function localApi(): string {
+  const port = process.env.COLES_LOCAL_PORT?.trim() || '8000'
+  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    throw new ColesError(
+      'INVALID_CONFIG',
+      'Set COLES_LOCAL_PORT to a port from 1 to 65535.',
+    )
+  }
+  return `http://127.0.0.1:${port}`
 }
 
 async function checkStatus({
@@ -123,11 +148,22 @@ async function checkStatus({
   options,
 }: {
   response: Response
-  endpoint: 'search' | 'product'
+  endpoint: 'search' | 'details'
   options: RequestOptions
 }): Promise<void> {
   if (response.ok) return
-  await response.body?.cancel()
+  let isChallenge = false
+  if (
+    response.status === 500 &&
+    response.headers.get('content-type')?.includes('application/json')
+  ) {
+    const error = record(await readJson(response))
+    isChallenge = /incapsula challenge|imperva challenge/i.test(
+      string(error?.error) ?? '',
+    )
+  } else {
+    await response.body?.cancel()
+  }
   const retryAfter = response.headers.get('retry-after')
   let until = Date.now() + DEFAULT_COOLDOWN_MS
   if (retryAfter !== null) until = parseRetryAfter(retryAfter, Date.now())
@@ -137,26 +173,29 @@ async function checkStatus({
   if (response.status === 429) {
     throw new ColesError(
       'RATE_LIMITED',
-      `Scavio rate limited the request. Retry after ${new Date(until).toISOString()}.`,
+      `Omkar rate limited the request. Retry after ${new Date(until).toISOString()}.`,
     )
   }
-  if (response.status === 403)
-    throw new ColesError('BLOCKED', 'Scavio blocked the request (HTTP 403).')
+  if (response.status === 403 || isChallenge)
+    throw new ColesError(
+      'BLOCKED',
+      'The Coles lookup was blocked by an access restriction.',
+    )
   if (response.status === 401)
     throw new ColesError(
       'AUTH_REQUIRED',
-      'Scavio rejected the API key. Check SCAVIO_API_KEY.',
+      'Omkar rejected the API key. Check OMKAR_API_KEY.',
     )
   if (response.status === 402)
     throw new ColesError(
       'CREDITS_REQUIRED',
-      'Scavio requires credits for this request.',
+      'Omkar Cloud requires available calls for this request.',
     )
-  if (response.status === 404 && endpoint === 'product')
+  if (response.status === 404 && endpoint === 'details')
     throw new ColesError('PRODUCT_NOT_FOUND', 'Coles product ID not found.')
   throw new ColesError(
     'UPSTREAM_ERROR',
-    `Scavio returned HTTP ${response.status}. Check coles status before retrying.`,
+    `Omkar returned HTTP ${response.status}. Check coles status before retrying.`,
   )
 }
 
@@ -194,20 +233,27 @@ async function readJson(response: Response): Promise<unknown> {
 
 function normalizeProduct(value: unknown): Product {
   const row = record(value)
-  const id = productId(row?.product_id)
+  const id = productId(row?.id)
   const name = string(row?.name)
   if (!row || !id || !name) throw invalidResponse('product identity')
+  const pricing = record(row.pricing)
+  if (
+    productId(row.store_id) !== PRICE_CONTEXT.storeId ||
+    (pricing && pricing.currency !== PRICE_CONTEXT.currency)
+  ) {
+    throw invalidResponse('product price context')
+  }
   const updatedAt = string(row.last_updated)
   const updatedTime = Date.parse(updatedAt ?? '')
   return {
     id,
     name,
     brand: string(row.brand),
-    url: colesProductUrl(row.url),
+    url: colesProductUrl(row.link),
     packSize: string(row.size),
-    price: nonnegative(row.price),
-    unitPrice: normalizeUnitPrice(row),
-    promotion: normalizePromotion(row),
+    price: nonnegative(pricing?.price),
+    unitPrice: normalizeUnitPrice(pricing?.unit_price),
+    promotion: pricing ? normalizePromotion(pricing) : null,
     ingredients: string(row.ingredients),
     allergens: string(row.allergens),
     nutrition: normalizeNutrition(row.nutrition),
@@ -217,21 +263,21 @@ function normalizeProduct(value: unknown): Product {
   }
 }
 
-function normalizeUnitPrice(row: Record<string, unknown>): UnitPrice | null {
-  const raw = record(row.unit_price)
-  const text = string(row.unit_price_text)
-  if (!raw && !text) return null
+function normalizeUnitPrice(value: unknown): UnitPrice | null {
+  const raw = record(value)
+  if (!raw) return null
+  const text = string(raw.label)
   const match = text?.match(
     /^\$([\d.]+)\s*(?:\/|per)\s*(?:([\d.]+)\s*)?([a-z]+)$/i,
   )
-  let quantity = nonnegative(raw?.per_quantity)
+  let quantity = nonnegative(raw.quantity)
   if (quantity === 0) quantity = null
   if (quantity === null && match)
     quantity = nonnegative(Number(match[2] ?? '1'))
   return {
-    amount: nonnegative(raw?.price) ?? nonnegative(Number(match?.[1])),
+    amount: nonnegative(raw.amount) ?? nonnegative(Number(match?.[1])),
     quantity,
-    unit: (string(raw?.per_unit) ?? string(match?.[3]))?.toLowerCase() ?? null,
+    unit: (string(raw.unit) ?? string(match?.[3]))?.toLowerCase() ?? null,
     text,
   }
 }
@@ -239,11 +285,15 @@ function normalizeUnitPrice(row: Record<string, unknown>): UnitPrice | null {
 function normalizePromotion(row: Record<string, unknown>): Promotion | null {
   const type = string(row.promotion_type)
   const specialType = string(row.special_type)
-  const terms = string(row.offer_text)
-  const label = string(row.price_text)
+  const terms = string(row.offer_description)
+  const label = string(row.price_description)
   const wasPrice = nonnegative(row.was_price)
-  const savings = string(row.save_text)
-  const multibuy = record(row.multibuy)
+  const savingsAmount = nonnegative(row.save_amount)
+  const savings =
+    savingsAmount === null || savingsAmount === 0
+      ? null
+      : `Save ${AUD.format(savingsAmount)}`
+  const multibuy = record(row.multi_buy)
   const price = nonnegative(row.price)
   const hasDiscount = price !== null && wasPrice !== null && wasPrice > price
   const isSpecial = SPECIAL_TYPES.has(type?.toUpperCase() ?? '')
@@ -253,7 +303,7 @@ function normalizePromotion(row: Record<string, unknown>): Promotion | null {
     !terms &&
     !multibuy &&
     !hasDiscount &&
-    row.online_special !== true
+    row.is_online_only_special !== true
   )
     return null
   return { type, specialType, terms, label, wasPrice, savings, multibuy }
@@ -262,13 +312,17 @@ function normalizePromotion(row: Record<string, unknown>): Promotion | null {
 function normalizeNutrition(value: unknown): Nutrition | null {
   const raw = record(value)
   if (!raw || Object.keys(raw).length === 0) return null
+  const panels = Array.isArray(raw.panels) ? raw.panels.map(record) : []
+  const perServing = panels.find((panel) => panel?.basis === 'per_serving')
+  const per100 = panels.find((panel) => panel?.basis === 'per_100g_ml')
+  const servings = nonnegative(raw.servings_per_package)
   return {
     servingSize: string(raw.serving_size),
-    servingsPerPack: string(raw.servings_per_package),
-    perServing: normalizeNutrients(raw.per_serving),
-    per100: normalizeNutrients(raw.per_100),
-    per100Label: string(raw.per_100_label),
-    dailyIntakeNote: string(raw.daily_intake_note),
+    servingsPerPack: servings === null ? null : String(servings),
+    perServing: normalizeNutrients(perServing?.nutrients),
+    per100: normalizeNutrients(per100?.nutrients),
+    per100Label: string(per100?.title),
+    dailyIntakeNote: null,
   }
 }
 
@@ -277,12 +331,13 @@ function normalizeNutrients(value: unknown): Nutrient[] | null {
   const nutrients: Nutrient[] = []
   for (const entry of value) {
     const row = record(entry)
-    const name = string(row?.nutrient)
+    const name = string(row?.name)
     if (!row || !name) throw invalidResponse('nutrition row')
+    const percentage = nonnegative(row.daily_intake_percent)
     nutrients.push({
       name,
-      value: string(row.value),
-      dailyIntake: string(row.daily_intake),
+      value: string(row.text),
+      dailyIntake: percentage === null ? null : `${percentage}% DI`,
     })
   }
   return nutrients
@@ -326,6 +381,6 @@ function productId(value: unknown): string | null {
 function invalidResponse(part: string): ColesError {
   return new ColesError(
     'INVALID_RESPONSE',
-    `Scavio returned an invalid response (${part}).`,
+    `Omkar returned an invalid response (${part}).`,
   )
 }

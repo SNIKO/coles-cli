@@ -15,15 +15,30 @@ process.on('exit', () => {
 globalThis.fetch = async (url, options) => {
   requests += 1
   assert.notEqual(scenario, 'offline')
-  assert.equal(options.headers.authorization, 'Bearer fixture-key')
-  assert.equal(options.method, 'POST')
+  const hosted = scenario === 'hosted' || scenario === 'auth'
+  const origin = hosted
+    ? 'https://coles-scraper.omkar.cloud'
+    : 'http://127.0.0.1:18080'
+  const path = hosted ? '/coles/products' : '/products'
+  assert.equal(url.origin, origin)
+  assert.equal(options.headers.get('API-Key'), hosted ? 'fixture-key' : null)
+  assert.equal(options.method, 'GET')
   assert.equal(options.redirect, 'manual')
   assert.ok(options.signal instanceof AbortSignal)
-  const request = JSON.parse(options.body)
+  assert.equal(url.searchParams.get('store'), '584')
 
   switch (scenario) {
+    case 'auth':
+      return new Response(null, { status: 401 })
     case 'blocked':
       return new Response(null, { status: 403 })
+    case 'challenge':
+      return Response.json(
+        {
+          error: 'coles products/search failed: Incapsula challenge (HTTP 200)',
+        },
+        { status: 500 },
+      )
     case 'rate-limited':
       return new Response(null, {
         status: 429,
@@ -37,35 +52,33 @@ globalThis.fetch = async (url, options) => {
         },
       })
     case 'missing':
-      assert.equal(url, 'https://api.scavio.dev/api/v1/coles/product')
+      assert.equal(url.pathname, `${path}/details`)
       return new Response(null, { status: 404 })
     case 'invalid':
       return new Response('<html>Provider error</html>')
     case 'wrong-store':
-      return Response.json({ data: { ...fixture.context, store_used: 999 } })
+      return Response.json({ store_id: '999' })
     case 'details': {
-      assert.equal(url, 'https://api.scavio.dev/api/v1/coles/product')
+      assert.equal(url.pathname, `${path}/details`)
       const product = fixture.products.find(
-        (row) => String(row.product_id) === request.product_id,
+        (row) => String(row.id) === url.searchParams.get('product'),
       )
       assert.ok(product)
+      return Response.json({ ...product, ...fixture.label })
+    }
+    default: {
+      assert.equal(url.pathname, `${path}/search`)
+      assert.equal(url.searchParams.get('query'), 'rolled oats')
+      const page = Number(url.searchParams.get('page'))
+      assert.ok(page === 1 || page === 2)
       return Response.json({
-        data: { ...fixture.context, ...product, ...fixture.label },
+        store_id: '584',
+        products: fixture.products,
+        current_page: page,
+        per_page: 48,
+        count: 90,
+        total_pages: 2,
       })
     }
-    default:
-      assert.equal(url, 'https://api.scavio.dev/api/v1/coles/search')
-      assert.equal(request.query, 'rolled oats')
-      assert.ok(request.page === 1 || request.page === 2)
-      return Response.json({
-        data: {
-          ...fixture.context,
-          items: fixture.products,
-          page: request.page,
-          page_size: 48,
-          total: 90,
-          has_more: request.page === 1,
-        },
-      })
   }
 }

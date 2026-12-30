@@ -20,7 +20,10 @@ function run(directory, scenario, ...args) {
       env: {
         ...process.env,
         COLES_CACHE_DIR: directory,
-        SCAVIO_API_KEY: 'fixture-key',
+        OMKAR_API_KEY: ['hosted', 'auth'].includes(scenario)
+          ? 'fixture-key'
+          : '',
+        COLES_LOCAL_PORT: '18080',
         COLES_TEST_RESPONSE: scenario,
       },
     },
@@ -47,9 +50,9 @@ test('search pages are reusable across limits and specials, and seed offline det
     run(directory, 'search', 'search', 'rolled oats', '--limit', '1', '--json'),
   )
   assert.equal(first.cache.status, 'miss')
-  assert.equal(first.source.provider, 'scavio')
+  assert.equal(first.source.provider, 'omkar-coles')
   assert.equal(first.priceContext.type, 'default-online')
-  assert.equal(first.priceContext.storeId, '7674')
+  assert.equal(first.priceContext.storeId, '584')
   assert.equal(first.priceContext.currency, 'AUD')
   assert.equal(first.pagination.hasMore, true)
   assert.equal(first.pagination.fetchedCount, 2)
@@ -161,6 +164,10 @@ test('offline misses, blocked requests, invalid responses and missing products s
     'BLOCKED',
   )
   failure(
+    run(directory, 'challenge', 'search', 'rolled oats', '--json'),
+    'BLOCKED',
+  )
+  failure(
     run(directory, 'invalid', 'search', 'rolled oats', '--json'),
     'INVALID_RESPONSE',
   )
@@ -172,6 +179,19 @@ test('offline misses, blocked requests, invalid responses and missing products s
     run(directory, 'missing', 'details', '1234567', '--json'),
     'PRODUCT_NOT_FOUND',
   )
+})
+
+test('the hosted free tier uses its own HTTPS route and API key', async (context) => {
+  const directory = await cacheFor(context)
+  failure(
+    run(directory, 'auth', 'search', 'rolled oats', '--json'),
+    'AUTH_REQUIRED',
+  )
+  const result = success(
+    run(directory, 'hosted', 'search', 'rolled oats', '--json'),
+  )
+  assert.equal(result.cache.status, 'miss')
+  assert.equal(result.products[0].id, '1234567')
 })
 
 for (const scenario of ['rate-limited', 'rate-limited-date']) {

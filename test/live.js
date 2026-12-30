@@ -4,10 +4,6 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-assert.ok(
-  process.env.SCAVIO_API_KEY?.trim(),
-  'Set SCAVIO_API_KEY before running the live check.',
-)
 const directory = await mkdtemp(join(tmpdir(), 'coles-live-'))
 try {
   const page = run('search', 'rolled oats', '--limit', '8')
@@ -45,12 +41,12 @@ function run(...args) {
   assert.ifError(invocation.error)
   assert.equal(invocation.status, 0, invocation.stderr)
   const result = JSON.parse(invocation.stdout)
-  assert.equal(result.source.provider, 'scavio')
+  assert.equal(result.source.provider, 'omkar-coles')
   assert.deepEqual(result.priceContext, {
     type: 'default-online',
     country: 'AU',
     currency: 'AUD',
-    storeId: '7674',
+    storeId: '584',
   })
   return result
 }

@@ -125,15 +125,9 @@ async function getRequestOptions() {
   if (until !== null)
     throw new ColesError(
       'COOLDOWN',
-      `Scavio cooldown active until ${new Date(until).toISOString()}. Try --offline for cached records.`,
+      `Omkar cooldown active until ${new Date(until).toISOString()}. Try --offline for cached records.`,
     )
-  const key = process.env.SCAVIO_API_KEY?.trim()
-  if (!key)
-    throw new ColesError(
-      'AUTH_REQUIRED',
-      'Set SCAVIO_API_KEY to fetch Coles data, or use --offline for cached results.',
-    )
-  return { key, onCooldown: recordCooldown }
+  return { onCooldown: recordCooldown }
 }
 
 function metadata(entry: CacheEntry<unknown>, status: CacheStatus) {

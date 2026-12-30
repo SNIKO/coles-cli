@@ -10,7 +10,13 @@ import {
 } from './cache/index.js'
 import { getProduct, searchCatalog } from './catalog/index.js'
 import { ColesError, type Product } from './product/index.js'
-import { PRICE_CONTEXT, SOURCE } from './provider/index.js'
+import {
+  MAX_QUERY_LENGTH,
+  MAX_SEARCH_PAGE,
+  PRICE_CONTEXT,
+  providerMode,
+  SOURCE,
+} from './provider/index.js'
 
 interface GlobalOptions {
   json?: boolean
@@ -44,16 +50,16 @@ program
   .command('search')
   .description('Search one catalogue page')
   .argument('<query>', 'product name or search keywords')
-  .option('--page <n>', 'page number (1–200)', parsePage, 1)
-  .option('--limit <n>', 'maximum displayed products (1–200)', parsePage, 20)
+  .option('--page <n>', `page number (1–${MAX_SEARCH_PAGE})`, parsePage, 1)
+  .option('--limit <n>', 'maximum displayed products (1–200)', parseLimit, 20)
   .option('--specials', 'show specials on the fetched page')
   .action(async (query: string, flags: SearchFlags, command: Command) => {
     const options = command.optsWithGlobals<GlobalOptions>()
     const trimmed = query.trim()
-    if (trimmed.length === 0 || [...trimmed].length > 150) {
+    if (trimmed.length === 0 || [...trimmed].length > MAX_QUERY_LENGTH) {
       throw new ColesError(
         'INVALID_QUERY',
-        'Enter a search query of 1–150 characters.',
+        `Enter a search query of 1–${MAX_QUERY_LENGTH} characters.`,
       )
     }
     const result = await searchCatalog({
@@ -71,7 +77,7 @@ program
     if (result.products.length === 0)
       console.log('No matching products on this page.')
     for (const product of result.products) console.log(formatProduct(product))
-    if (result.pagination.hasMore && flags.page < 200)
+    if (result.pagination.hasMore && flags.page < MAX_SEARCH_PAGE)
       console.log(`Next page: --page ${flags.page + 1}`)
   })
 
@@ -105,7 +111,11 @@ program
       source: SOURCE,
       priceContext: PRICE_CONTEXT,
       cache: { directory: cacheDirectory(), ttlMs: CACHE_TTL_MS, entries },
-      cooldown: { active: until !== null, until: untilIso },
+      cooldown: {
+        mode: providerMode(),
+        active: until !== null,
+        until: untilIso,
+      },
     }
     if (options.json) return printJson(result)
     console.log(`Cache: ${result.cache.directory}`)
@@ -113,7 +123,7 @@ program
       `Cached: ${entries.search} search pages, ${entries.summary} product summaries, ${entries.details} full details`,
     )
     console.log(
-      `Scavio cooldown: ${untilIso ? `until ${untilIso}` : 'inactive'}`,
+      `Omkar ${result.cooldown.mode} cooldown: ${untilIso ? `until ${untilIso}` : 'inactive'}`,
     )
   })
 
@@ -129,9 +139,17 @@ try {
 }
 
 function parsePage(value: string): number {
+  return parseBoundedInteger(value, MAX_SEARCH_PAGE)
+}
+
+function parseLimit(value: string): number {
+  return parseBoundedInteger(value, 200)
+}
+
+function parseBoundedInteger(value: string, maximum: number): number {
   const number = Number(value)
-  if (!/^\d+$/.test(value) || number < 1 || number > 200) {
-    throw new InvalidArgumentError('Enter an integer from 1 to 200.')
+  if (!/^\d+$/.test(value) || number < 1 || number > maximum) {
+    throw new InvalidArgumentError(`Enter an integer from 1 to ${maximum}.`)
   }
   return number
 }
@@ -142,7 +160,7 @@ function printJson(value: unknown): void {
 
 function printMetadata(result: OutputMetadata): void {
   console.log(
-    `Coles default online prices in AUD (store ${PRICE_CONTEXT.storeId}) · Scavio · ${result.fetchedAt} · cache ${result.cache.status}`,
+    `Coles Burwood East online prices in AUD (store ${PRICE_CONTEXT.storeId}) · Omkar · ${result.fetchedAt} · cache ${result.cache.status}`,
   )
 }
 

@@ -1,33 +1,44 @@
 {
-  "context": {
-    "store": "coles",
-    "currency": "AUD",
-    "store_requested": 7674,
-    "store_used": 7674,
-    "store_matches": true
-  },
   "products": [
     {
-      "product_id": 1234567,
+      "id": 1234567,
       "name": "Rolled Oats",
       "brand": "Fixture Foods",
       "size": "500g",
-      "url": "https://www.coles.com.au/product/fixture-rolled-oats-500g-1234567",
-      "price": 3.5,
-      "unit_price": { "price": 0.7, "per_quantity": 100, "per_unit": "g" },
-      "unit_price_text": "$0.70/ 100g",
-      "promotion_type": "MULTIBUY",
-      "offer_text": "Pick any 2 for $6",
-      "multibuy": { "quantity": 2, "total_price": 6 }
+      "link": "https://www.coles.com.au/product/fixture-rolled-oats-500g-1234567",
+      "store_id": "584",
+      "pricing": {
+        "currency": "AUD",
+        "price": 3.5,
+        "unit_price": {
+          "amount": 0.7,
+          "quantity": 100,
+          "unit": "g",
+          "label": "$0.70/ 100g"
+        },
+        "promotion_type": "multi_buy",
+        "offer_description": "Pick any 2 for $6",
+        "multi_buy": {
+          "min_quantity": 2,
+          "total_price": 6
+        },
+        "is_on_special": true
+      }
     },
     {
-      "product_id": 7654321,
+      "id": 7654321,
       "name": "Wholegrain Oats",
       "size": "1kg",
-      "price": 0,
-      "unit_price": null,
-      "unit_price_text": "$0.00 / kg",
-      "promotion_type": "EVERYDAY"
+      "store_id": "584",
+      "pricing": {
+        "currency": "AUD",
+        "price": 0,
+        "unit_price": {
+          "label": "$0.00 / kg"
+        },
+        "promotion_type": "everyday",
+        "is_on_special": true
+      }
     }
   ],
   "label": {
@@ -36,9 +47,19 @@
     "last_updated": "2026-12-14T01:00:00Z",
     "nutrition": {
       "serving_size": "40g",
-      "servings_per_package": "12.5",
-      "per_100": [
-        { "nutrient": "Sodium", "value": "0 mg", "daily_intake": null }
+      "servings_per_package": 12.5,
+      "panels": [
+        {
+          "basis": "per_100g_ml",
+          "title": "Per 100g/ml",
+          "nutrients": [
+            {
+              "name": "Sodium",
+              "text": "0 mg",
+              "daily_intake_percent": 0
+            }
+          ]
+        }
       ]
     }
   }

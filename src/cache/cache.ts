@@ -10,7 +10,7 @@ import {
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { ColesError, type Product, type SearchPage } from '../product/index.js'
-import { PRICE_CONTEXT, SOURCE } from '../provider/index.js'
+import { PRICE_CONTEXT, providerMode, SOURCE } from '../provider/index.js'
 
 interface CacheContents {
   search: SearchPage
@@ -24,6 +24,7 @@ export interface CacheEntry<Payload> {
 }
 
 type CacheKind = keyof CacheContents
+type CacheDirectory = CacheKind | 'cooldown-local' | 'cooldown-hosted'
 
 export const CACHE_TTL_MS = {
   search: 300_000,
@@ -87,7 +88,7 @@ export function isStale(entry: CacheEntry<unknown>, kind: CacheKind): boolean {
 }
 
 export async function cooldownUntil(): Promise<number | null> {
-  const files = await listCacheFiles('cooldown')
+  const files = await listCacheFiles(`cooldown-${providerMode()}`)
   let until = Date.now()
   let isActive = false
   for (const file of files) {
@@ -101,10 +102,11 @@ export async function cooldownUntil(): Promise<number | null> {
 }
 
 export async function recordCooldown(until: number): Promise<void> {
-  const directory = join(cacheDirectory(), 'cooldown')
+  const kind = `cooldown-${providerMode()}` as const
+  const directory = join(cacheDirectory(), kind)
   // Separate deadline files keep concurrent responses from shortening a cooldown.
-  await writeEntry('cooldown', join(directory, `${until}.json`), '{}')
-  const files = await listCacheFiles('cooldown')
+  await writeEntry(kind, join(directory, `${until}.json`), '{}')
+  const files = await listCacheFiles(kind)
   const now = Date.now()
   const expired = files.filter(
     (file) => /^\d+\.json$/.test(file) && Number.parseInt(file, 10) <= now,
@@ -133,7 +135,7 @@ function cachePath(kind: CacheKind, key: string): string {
 }
 
 async function writeEntry(
-  kind: CacheKind | 'cooldown',
+  kind: CacheDirectory,
   path: string,
   body: string,
 ): Promise<void> {
@@ -151,7 +153,7 @@ async function writeEntry(
   }
 }
 
-async function listCacheFiles(kind: CacheKind | 'cooldown'): Promise<string[]> {
+async function listCacheFiles(kind: CacheDirectory): Promise<string[]> {
   const directory = join(cacheDirectory(), kind)
   try {
     const files = await readdir(directory, { withFileTypes: true })
