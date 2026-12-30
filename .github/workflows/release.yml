@@ -1,0 +1,152 @@
+name: Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: coles-npm-release
+  cancel-in-progress: false
+
+jobs:
+  changesets:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    outputs:
+      pending: ${{ steps.pending.outputs.value }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: pending
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for file in .changeset/*.md; do
+            if [[ "$file" != .changeset/README.md ]]; then
+              echo "value=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "value=false" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.pending.outputs.value == 'true'
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.pending.outputs.value == 'true'
+        with:
+          bun-version-file: package.json
+      - if: steps.pending.outputs.value == 'true'
+        run: bun ci
+      - uses: changesets/action/version@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
+        if: steps.pending.outputs.value == 'true'
+        with:
+          commit-message: "chore: version packages"
+          pr-title: "chore: version packages"
+      - name: Run CI on the generated release branch
+        if: steps.pending.outputs.value == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: gh workflow run ci.yml --ref "changeset-release/$DEFAULT_BRANCH"
+
+  checks:
+    needs: changesets
+    if: needs.changesets.outputs.pending == 'false' && vars.NPM_RELEASE_ENABLED == 'true'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  pack:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tarball.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - run: bun ci
+      - name: Pack and verify exact publish artifact
+        id: tarball
+        run: |
+          version=$(node -p "require('./package.json').version")
+          repo=$(node -p "require('./package.json').repository.url")
+          test "$repo" = "git+${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          grep -Fx "## $version" CHANGELOG.md
+          mkdir -p release-artifact
+          npm pack --pack-destination release-artifact
+          npm run verify:pack -- "release-artifact/coles-cli-$version.tgz"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-tarball
+          path: release-artifact/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.pack.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-tarball
+      - name: Publish verified tarball and create GitHub release
+        run: |
+          tarball="coles-cli-$VERSION.tgz"
+          tag="v$VERSION"
+          integrity=$(node --input-type=module -e '
+            const url = "https://registry.npmjs.org/coles-cli/" + encodeURIComponent(process.env.VERSION)
+            const response = await fetch(url, { signal: AbortSignal.timeout(15000) })
+            if (response.status === 404) process.exit(0)
+            if (!response.ok) throw new Error("Registry lookup failed: " + response.status)
+            const manifest = await response.json()
+            if (!manifest.dist?.integrity) throw new Error("Registry did not provide tarball integrity")
+            console.log(manifest.dist.integrity)
+          ')
+          if [[ -z "$integrity" ]]; then
+            npm publish "$tarball" --access public --ignore-scripts
+          else
+            echo "coles-cli@$VERSION is already published."
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              exit 0
+            fi
+            local_integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+            if [[ "$integrity" != "$local_integrity" ]]; then
+              echo "Published tarball differs from this build. Restore the release from the publish commit."
+              exit 1
+            fi
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag" --generate-notes

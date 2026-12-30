@@ -1,0 +1,44 @@
+{
+  "name": "coles-cli",
+  "version": "0.1.0",
+  "description": "Unofficial read-only CLI for Coles Australia products and prices",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SNIKO/coles-cli.git"
+  },
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "bin": {
+    "coles": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "build": "tsc",
+    "check": "biome ci --diagnostic-level=warn --error-on-warnings .",
+    "format": "biome check --write .",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test test/*.test.js",
+    "test:live": "npm run build && node test/live.js",
+    "verify:pack": "node test/verify-pack.js"
+  },
+  "dependencies": {
+    "commander": "15.1.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@changesets/cli": "3.2.0",
+    "@types/node": "^24.19.5",
+    "typescript": "5.9.3"
+  }
+}
